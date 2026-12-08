@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/protobuf/testing/protocmp"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -417,4 +418,60 @@ func exportPrometheus(t *testing.T, client *http.Client, pod corev1.Pod, def *pb
 	}
 	pol := &groupedPolicy{Pods: []corev1.Pod{pod}, Metrics: []*pb.MetricDefinition{def}}
 	return scrapeAll(t, p, []*groupedPolicy{pol})[pol]
+}
+
+// TestPrometheusNodeLabel checks that the Prometheus samples are labelled with
+// the node name, unless it's unknown, and that it replaces a label of the same
+// name exported by the pod.
+func TestPrometheusNodeLabel(t *testing.T) {
+	pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod-1", Namespace: "default"}}
+	def := pb.MetricDefinition_builder{
+		Name:     new("q_size"),
+		Provider: new("prometheus"),
+		Params:   map[string]string{"metric": "queue_size"},
+	}.Build()
+
+	tests := []struct {
+		name     string
+		nodeName string
+		labels   []*dto.LabelPair // The labels exported by the pod.
+		want     map[string]string
+	}{
+		{
+			name:     "node_name",
+			nodeName: "node-1",
+			labels:   []*dto.LabelPair{{Name: new("queue"), Value: new("a")}},
+			want:     map[string]string{"queue": "a", "kubernetes.io/hostname": "node-1"},
+		},
+		{
+			name:     "no_node_name",
+			nodeName: "",
+			labels:   []*dto.LabelPair{{Name: new("queue"), Value: new("a")}},
+			want:     map[string]string{"queue": "a"},
+		},
+		{
+			name:     "replaces_exported_label",
+			nodeName: "node-1",
+			labels:   []*dto.LabelPair{{Name: new("kubernetes.io/hostname"), Value: new("other")}},
+			want:     map[string]string{"kubernetes.io/hostname": "node-1"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			families := map[string]*dto.MetricFamily{"queue_size": {
+				Name:   new("queue_size"),
+				Type:   dto.MetricType_GAUGE.Enum(),
+				Metric: []*dto.Metric{{Label: tc.labels, Gauge: &dto.Gauge{Value: new(42.0)}}},
+			}}
+
+			batches := prometheusExporter{nodeName: tc.nodeName}.Export(families, pod, def, nil)
+
+			if len(batches) != 1 || len(batches[0].GetSamples()) != 1 {
+				t.Fatalf("Export() = %v, want 1 batch of 1 sample", batches)
+			}
+			if diff := cmp.Diff(tc.want, batches[0].GetSamples()[0].GetLabels()); diff != "" {
+				t.Errorf("sample labels mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
 }

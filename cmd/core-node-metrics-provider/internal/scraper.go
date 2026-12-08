@@ -360,7 +360,7 @@ func (a *CoreNodeMetricsProvider) scrapeTarget(ctx context.Context, t target) ma
 		exporter = a.kubelet
 	case exporterPrometheus:
 		client = a.httpClient
-		exporter = prometheusExporter{}
+		exporter = prometheusExporter{nodeName: a.nodeName}
 	default:
 		slog.Error("Unknown exporter for scrape target", "exporter", t.exporter, "url", t.url)
 		return nil

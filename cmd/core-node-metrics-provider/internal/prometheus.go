@@ -8,6 +8,7 @@ import (
 
 	pb "github.com/gke-labs/extensible-workload-autoscaler/api/server/v1alpha"
 	xasv1 "github.com/gke-labs/extensible-workload-autoscaler/api/xas/v1"
+	"github.com/gke-labs/extensible-workload-autoscaler/internal/label"
 )
 
 // familySamples returns the samples of the whitelisted metric names found in
@@ -112,16 +113,30 @@ func familySamples(families map[string]*dto.MetricFamily, whitelist []string) []
 }
 
 // prometheusExporter exports the metrics scraped from the Prometheus endpoint
-// of a pod.
-type prometheusExporter struct{}
+// of a pod, labelled with the node the pod runs on.
+type prometheusExporter struct {
+	// nodeName is the node of the pods. Samples aren't labelled with it when
+	// it's empty.
+	nodeName string
+}
 
-func (prometheusExporter) Export(families map[string]*dto.MetricFamily, pod corev1.Pod, m *pb.MetricDefinition, class *xasv1.MetricProviderClass) []*pb.MetricBatch {
+func (e prometheusExporter) Export(families map[string]*dto.MetricFamily, pod corev1.Pod, m *pb.MetricDefinition, class *xasv1.MetricProviderClass) []*pb.MetricBatch {
 	getParam := func(key string) string { return param(m, class, key) }
 
 	samples := familySamples(families, []string{getParam("metric")})
 	for i := range samples {
 		samples[i].SetName(m.GetName())
 		samples[i].SetRecommenderName(m.GetRecommenderName())
+		if e.nodeName != "" {
+			// The provider knows the node: its value replaces any label of
+			// the same name exported by the pod.
+			labels := samples[i].GetLabels()
+			if labels == nil {
+				labels = make(map[string]string)
+			}
+			labels[label.Hostname] = e.nodeName
+			samples[i].SetLabels(labels)
+		}
 	}
 
 	if len(samples) > 0 {
